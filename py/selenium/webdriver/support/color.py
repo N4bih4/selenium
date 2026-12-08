@@ -37,10 +37,39 @@ RGBA_PCT_PATTERN = (
     r"^\s*rgba\(\s*(\d{1,3}|\d{1,2}\.\d+)%\s*,\s*(\d{1,3}|\d{1,2}\.\d+)%\s*,"
     + r"\s*(\d{1,3}|\d{1,2}\.\d+)%\s*,\s*(0|1|0\.\d+)\s*\)\s*$"
 )
-HEX_PATTERN = r"#([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})"
-HEX3_PATTERN = r"#([A-Fa-f0-9])([A-Fa-f0-9])([A-Fa-f0-9])"
+HEX_PATTERN = r"^\s*#([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})\s*$"
+HEX3_PATTERN = r"^\s*#([A-Fa-f0-9])([A-Fa-f0-9])([A-Fa-f0-9])\s*$"
+HEX8_PATTERN = r"^\s*#([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})\s*$"
+HEX4_PATTERN = r"^\s*#([A-Fa-f0-9])([A-Fa-f0-9])([A-Fa-f0-9])([A-Fa-f0-9])\s*$"
 HSL_PATTERN = r"^\s*hsl\(\s*(\d{1,3})\s*,\s*(\d{1,3})%\s*,\s*(\d{1,3})%\s*\)\s*$"
 HSLA_PATTERN = r"^\s*hsla\(\s*(\d{1,3})\s*,\s*(\d{1,3})%\s*,\s*(\d{1,3})%\s*,\s*(0|1|0\.\d+)\s*\)\s*$"
+
+# CSS Color 4 space-separated syntax, as returned by browsers in computed style, for example
+# "oklch(0.623 0.214 259.815)", "lab(54 81 70 / 0.5)" or "color(display-p3 1 0 0)".
+_CSS4_VALUE = r"(-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?(?:%|deg)?|none)"
+_CSS4_ALPHA = r"(?:\s*/\s*" + _CSS4_VALUE + r")?"
+CSS4_FUNCTION_PATTERN = r"^\s*(oklab|oklch|lab|lch)\(\s*" + r"\s+".join([_CSS4_VALUE] * 3) + _CSS4_ALPHA + r"\s*\)\s*$"
+CSS4_COLOR_PATTERN = (
+    r"^\s*color\(\s*(srgb|srgb-linear|display-p3)\s+" + r"\s+".join([_CSS4_VALUE] * 3) + _CSS4_ALPHA + r"\s*\)\s*$"
+)
+
+# Conversion matrices from the CSS Color Module Level 4 sample code.
+_XYZ_D65_TO_LINEAR_SRGB = (
+    (3.2409699419045226, -1.537383177570094, -0.4986107602930034),
+    (-0.9692436362808796, 1.8759675015077202, 0.04155505740717559),
+    (0.05563007969699366, -0.20397695888897652, 1.0569715142428786),
+)
+_XYZ_D50_TO_XYZ_D65 = (
+    (0.955473421488075, -0.02309845494876471, 0.06325924320057072),
+    (-0.0283697093338637, 1.0099953980813041, 0.021041441191917323),
+    (0.012314014864481998, -0.020507649298898964, 1.330365926242124),
+)
+_LINEAR_P3_TO_XYZ_D65 = (
+    (0.4865709486482162, 0.26566769316909306, 0.1982172852343625),
+    (0.2289745640697488, 0.6917385218365064, 0.079286914093745),
+    (0.0, 0.04511338185890264, 1.043944368900976),
+)
+_D50_WHITE = (0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585)
 
 
 class Color:
@@ -92,11 +121,45 @@ class Color:
         if m.match(HEX3_PATTERN, str_):
             rgb = tuple(int(each * 2, 16) for each in m.groups)
             return cls(*rgb)
+        if m.match(HEX8_PATTERN, str_):
+            r, g, b, a = (int(each, 16) for each in m.groups)
+            return cls(r, g, b, _alpha_from_byte(a))
+        if m.match(HEX4_PATTERN, str_):
+            r, g, b, a = (int(each * 2, 16) for each in m.groups)
+            return cls(r, g, b, _alpha_from_byte(a))
+        if m.match(CSS4_FUNCTION_PATTERN, str_) or m.match(CSS4_COLOR_PATTERN, str_):
+            return cls._from_css4(*m.groups)
         if m.match(HSL_PATTERN, str_) or m.match(HSLA_PATTERN, str_):
             return cls._from_hsl(*m.groups)
         if str_.upper() in Colors:
             return Colors[str_.upper()]
         raise ValueError(f"Could not convert {str_} into color")
+
+    @classmethod
+    def _from_css4(cls, space: str, c1: str, c2: str, c3: str, alpha: str | None = None) -> Color:
+        space = space.lower()
+        if space == "oklab":
+            linear = _oklab_to_linear_srgb(_number(c1, 1.0), _number(c2, 0.4), _number(c3, 0.4))
+        elif space == "oklch":
+            linear = _oklab_to_linear_srgb(*_lch_to_lab(_number(c1, 1.0), _number(c2, 0.4), _number(c3)))
+        elif space == "lab":
+            linear = _lab_to_linear_srgb(_number(c1, 100.0), _number(c2, 125.0), _number(c3, 125.0))
+        elif space == "lch":
+            linear = _lab_to_linear_srgb(*_lch_to_lab(_number(c1, 100.0), _number(c2, 150.0), _number(c3)))
+        else:
+            values = (_number(c1, 1.0), _number(c2, 1.0), _number(c3, 1.0))
+            if space == "srgb":
+                linear = tuple(_srgb_to_linear(v) for v in values)
+            elif space == "srgb-linear":
+                linear = values
+            else:  # display-p3
+                linear = _multiply(
+                    _XYZ_D65_TO_LINEAR_SRGB, _multiply(_LINEAR_P3_TO_XYZ_D65, tuple(_srgb_to_linear(v) for v in values))
+                )
+        # Colours outside the sRGB gamut are clipped to it.
+        r, g, b = (round(min(max(_linear_to_srgb(v), 0.0), 1.0) * 255) for v in linear)
+        a = 1.0 if alpha is None else min(max(_number(alpha, 1.0), 0.0), 1.0)
+        return cls(r, g, b, a)
 
     @classmethod
     def _from_hsl(cls, h: ParseableFloat, s: ParseableFloat, light: ParseableFloat, a: ParseableFloat = 1) -> Color:
@@ -169,6 +232,73 @@ class Color:
 
     def __str__(self) -> str:
         return f"Color: {self.rgba}"
+
+
+def _alpha_from_byte(value: int) -> float:
+    """Convert an 8-bit alpha to the shortest decimal that maps back to it, as browsers do."""
+    two_digits = round(value / 255, 2)
+    return two_digits if round(two_digits * 255) == value else round(value / 255, 3)
+
+
+def _number(value: str, percent_reference: float = 1.0) -> float:
+    """Parse a CSS Color 4 component; a percentage is relative to percent_reference."""
+    if value == "none":
+        return 0.0
+    if value.endswith("%"):
+        return float(value[:-1]) / 100 * percent_reference
+    if value.endswith("deg"):
+        return float(value[:-3])
+    return float(value)
+
+
+def _multiply(matrix: Sequence[Sequence[float]], vector: Sequence[float]) -> tuple[float, float, float]:
+    return (
+        sum(m * v for m, v in zip(matrix[0], vector, strict=True)),
+        sum(m * v for m, v in zip(matrix[1], vector, strict=True)),
+        sum(m * v for m, v in zip(matrix[2], vector, strict=True)),
+    )
+
+
+def _srgb_to_linear(value: float) -> float:
+    sign = -1.0 if value < 0 else 1.0
+    value = abs(value)
+    return sign * (value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4)
+
+
+def _linear_to_srgb(value: float) -> float:
+    sign = -1.0 if value < 0 else 1.0
+    value = abs(value)
+    return sign * (12.92 * value if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055)
+
+
+def _lch_to_lab(lightness: float, chroma: float, hue: float) -> tuple[float, float, float]:
+    import math
+
+    return lightness, chroma * math.cos(math.radians(hue)), chroma * math.sin(math.radians(hue))
+
+
+def _oklab_to_linear_srgb(lightness: float, a: float, b: float) -> tuple[float, float, float]:
+    long_ = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    medium = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    short = (lightness - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    return (
+        4.0767416621 * long_ - 3.3077115913 * medium + 0.2309699292 * short,
+        -1.2684380046 * long_ + 2.6097574011 * medium - 0.3413193965 * short,
+        -0.0041960863 * long_ - 0.7034186147 * medium + 1.7076147010 * short,
+    )
+
+
+def _lab_to_linear_srgb(lightness: float, a: float, b: float) -> tuple[float, float, float]:
+    kappa = 24389 / 27
+    epsilon = 216 / 24389
+    fy = (lightness + 16) / 116
+    fx = a / 500 + fy
+    fz = fy - b / 200
+    x = fx**3 if fx**3 > epsilon else (116 * fx - 16) / kappa
+    y = fy**3 if lightness > kappa * epsilon else lightness / kappa
+    z = fz**3 if fz**3 > epsilon else (116 * fz - 16) / kappa
+    xyz_d50 = (x * _D50_WHITE[0], y * _D50_WHITE[1], z * _D50_WHITE[2])
+    return _multiply(_XYZ_D65_TO_LINEAR_SRGB, _multiply(_XYZ_D50_TO_XYZ_D65, xyz_d50))
 
 
 # Basic, extended and transparent colour keywords as defined by the W3C HTML4 spec
