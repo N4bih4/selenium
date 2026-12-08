@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import pytest
+
 from selenium.webdriver.support.color import Color
 
 
@@ -126,3 +128,35 @@ def test_string_representations():
     hex_ = "#01Ff03"
     assert str(Color.from_string(hex_)) == "Color: rgba(1, 255, 3, 1)"
     assert repr(Color.from_string(hex_)) == "Color(red=1, green=255, blue=3, alpha=1)"
+
+
+def test_hex_rejects_trailing_characters():
+    with pytest.raises(ValueError):
+        Color.from_string("#12345")
+
+
+def test_8_digit_hex_to_rgba():
+    assert Color.from_string("#ff000080").rgba == "rgba(255, 0, 0, 0.5)"
+
+
+def test_4_digit_hex_to_rgba():
+    assert Color.from_string("#f008").rgba == "rgba(255, 0, 0, 0.533)"
+
+
+@pytest.mark.parametrize(
+    ("css", "expected"),
+    [
+        ("oklch(0.623 0.214 259.815)", "rgba(43, 127, 255, 1)"),
+        ("oklch(62.3% 0.214 259.815)", "rgba(43, 127, 255, 1)"),
+        ("oklab(0.627955 0.224863 0.125846)", "rgba(255, 0, 0, 1)"),
+        ("lab(54.2917 80.8125 69.8851)", "rgba(255, 0, 0, 1)"),
+        ("lch(54.2917 106.839 40.8526)", "rgba(255, 0, 0, 1)"),
+        ("color(srgb 0.5 0 0.5)", "rgba(128, 0, 128, 1)"),
+        ("color(srgb-linear 1 1 1)", "rgba(255, 255, 255, 1)"),
+        ("color(display-p3 1 0 0)", "rgba(255, 0, 0, 1)"),
+        ("oklch(0.623 0.214 259.815 / 0.5)", "rgba(43, 127, 255, 0.5)"),
+        ("oklch(1 0 none)", "rgba(255, 255, 255, 1)"),
+    ],
+)
+def test_css_color_4_to_rgba(css, expected):
+    assert Color.from_string(css).rgba == expected
